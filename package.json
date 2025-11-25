@@ -1,0 +1,55 @@
+{
+  "name": "podcast-translator",
+  "version": "1.0.0",
+  "description": "Prekladateľ podcastov a dabing videí",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "backend:dev": "cd backend && uvicorn main:app --reload --port 8000",
+    "backend:start": "cd backend && uvicorn main:app --host 0.0.0.0 --port 8000"
+  },
+  "dependencies": {
+    "next": "^14.0.4",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "@next-auth/prisma-adapter": "^1.0.7",
+    "next-auth": "^4.24.5",
+    "prisma": "^5.7.1",
+    "@prisma/client": "^5.7.1",
+    "bcryptjs": "^2.4.3",
+    "zod": "^3.22.4",
+    "axios": "^1.6.2",
+    "react-dropzone": "^14.2.3",
+    "react-player": "^2.13.0",
+    "stripe": "^14.9.0",
+    "paypal-rest-sdk": "^1.8.1",
+    "openai": "^4.20.1",
+    "deepl-node": "^1.12.0",
+    "multer": "^1.4.5-lts.1",
+    "fluent-ffmpeg": "^2.1.2",
+    "formidable": "^3.5.1",
+    "@tanstack/react-query": "^5.14.2",
+    "zustand": "^4.4.7",
+    "lucide-react": "^0.303.0",
+    "tailwindcss": "^3.4.1",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.32",
+    "clsx": "^2.1.0",
+    "date-fns": "^3.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.6",
+    "@types/react": "^18.2.46",
+    "@types/react-dom": "^18.2.18",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/multer": "^1.4.11",
+    "@types/fluent-ffmpeg": "^2.1.24",
+    "typescript": "^5.3.3",
+    "eslint": "^8.56.0",
+    "eslint-config-next": "^14.0.4"
+  }
+}
+
