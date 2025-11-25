@@ -15,6 +15,7 @@ export async function GET(
 
     const { searchParams } = new URL(request.url)
     const language = searchParams.get('lang') || 'translated' // 'original' alebo 'translated'
+    const format = searchParams.get('format') || 'srt' // 'srt' alebo 'text' (čistý text bez časových kódov)
 
     const project = await prisma.project.findUnique({
       where: { id: params.id },
@@ -22,6 +23,7 @@ export async function GET(
         id: true,
         transcript: true,
         transcriptLanguage: true,
+        translatedText: true, // Pridať preložený text
         outputLanguage: true,
         userId: true,
         status: true,
@@ -46,15 +48,32 @@ export async function GET(
       )
     }
 
-    const text = language === 'original' ? project.transcript : null
+    // Získať správny text podľa jazyka
+    const text = language === 'original' ? project.transcript : project.translatedText
     
-    // Ak chceme preložený text, musíme ho získať z backend API
-    // Zatiaľ použijeme transcript, v produkcii by sme mali uložiť aj preložený text
     if (!text) {
-      return NextResponse.json(
-        { error: 'Preložený text nie je dostupný. Použite originálny transcript.' },
-        { status: 400 }
-      )
+      if (language === 'translated') {
+        return NextResponse.json(
+          { error: 'Preložený text nie je dostupný. Projekt možno ešte nie je dokončený alebo preklad zlyhal.' },
+          { status: 400 }
+        )
+      } else {
+        return NextResponse.json(
+          { error: 'Originálny transcript nie je dostupný.' },
+          { status: 400 }
+        )
+      }
+    }
+
+    // Ak je formát 'text', vrátiť len čistý text bez časových kódov
+    if (format === 'text' || format === 'plain') {
+      const fileName = `project_${params.id}_${language === 'original' ? 'original' : 'translated'}.txt`
+      return new NextResponse(text, {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${fileName}"`,
+        },
+      })
     }
 
     // Generovať SRT súbor

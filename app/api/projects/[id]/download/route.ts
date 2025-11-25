@@ -77,7 +77,6 @@ export async function GET(
       }
     }
 
-    const fileBuffer = await readFile(filePath)
     const fileExtension = fileName.split('.').pop() || 'mp3'
     const contentType = 
       fileExtension === 'mp4' ? 'video/mp4' :
@@ -85,13 +84,47 @@ export async function GET(
       fileExtension === 'wav' ? 'audio/wav' :
       'application/octet-stream'
 
-    return new NextResponse(fileBuffer, {
-      headers: {
-        'Content-Type': contentType,
-        'Content-Disposition': `attachment; filename="${fileName}"`,
-        'Content-Length': fileBuffer.length.toString(),
-      },
-    })
+    // Podpora pre range requests (pre posúvanie v audio playere)
+    const range = request.headers.get('range')
+    const fileStats = await import('fs').then(fs => fs.promises.stat(filePath))
+    const fileSize = fileStats.size
+
+    if (range) {
+      // Parse range header
+      const parts = range.replace(/bytes=/, '').split('-')
+      const start = parseInt(parts[0], 10)
+      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1
+      const chunksize = (end - start) + 1
+      
+      const fileBuffer = await readFile(filePath, { start, end })
+      
+      return new NextResponse(fileBuffer, {
+        status: 206, // Partial Content
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunksize.toString(),
+          'Content-Type': contentType,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      })
+    } else {
+      // Full file download (ak je to download, nie stream)
+      const download = request.headers.get('accept')?.includes('application/octet-stream') ||
+                      request.headers.get('user-agent')?.includes('download')
+      
+      const fileBuffer = await readFile(filePath)
+      
+      return new NextResponse(fileBuffer, {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Disposition': download ? `attachment; filename="${fileName}"` : 'inline',
+          'Content-Length': fileBuffer.length.toString(),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      })
+    }
   } catch (error) {
     console.error('Error downloading file:', error)
     return NextResponse.json(

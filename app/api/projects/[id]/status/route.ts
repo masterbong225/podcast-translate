@@ -21,6 +21,7 @@ export async function GET(
         progress: true,
         errorMessage: true,
         transcript: true,
+        translatedText: true,
         outputFile: true,
         outputVideo: true,
         duration: true,

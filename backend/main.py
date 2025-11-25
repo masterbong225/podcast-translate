@@ -126,16 +126,64 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy"}
+    """Health check endpoint - používa sa na kontrolu, či backend beží"""
+    try:
+        # Základná kontrola
+        try:
+            import psutil
+            import os
+            process = psutil.Process(os.getpid())
+            memory_mb = process.memory_info().rss / 1024 / 1024
+            
+            return {
+                "status": "healthy",
+                "memory_mb": round(memory_mb, 2),
+                "cpu_percent": process.cpu_percent(interval=0.1),
+            }
+        except ImportError:
+            # Ak psutil nie je nainštalovaný, vrátiť základný status
+            return {"status": "healthy", "note": "psutil not installed"}
+    except Exception as e:
+        return {"status": "unhealthy", "error": str(e)}
+
+async def update_progress(project_id: str, progress: int, status: str = None):
+    """
+    Aktualizovať progress projektu cez Next.js API endpoint
+    """
+    if not httpx:
+        return  # Ak httpx nie je nainštalovaný, preskočiť
+    
+    try:
+        frontend_url = os.getenv("FRONTEND_URL", "http://127.0.0.1:3000")
+        url = f"{frontend_url}/api/projects/{project_id}/progress"
+        
+        data = {"progress": progress}
+        if status:
+            data["status"] = status
+        
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.post(url, json=data)
+            if response.status_code == 200:
+                print(f"✅ Progress updated: {progress}%")
+            else:
+                print(f"⚠️  Failed to update progress: {response.status_code}")
+    except Exception as e:
+        # Nech to neblokuje spracovanie, len logovať
+        print(f"⚠️  Error updating progress: {str(e)}")
 
 @app.post("/api/process")
 async def process_audio(request: ProcessRequest):
     """
     Spracuje audio/video súbor: STT -> Preklad -> TTS -> Výstup
+    Odolné spracovanie s retry mechanizmom a lepším error handlingom
     """
+    import time
+    import traceback
+    start_time = time.time()
+    max_retries = 3
+    retry_delay = 5  # sekundy
+    
     try:
-        import time
-        start_time = time.time()
         print(f"Received process request for project: {request.projectId}")
         print(f"Input: {request.inputFile or request.inputUrl}")
         print(f"Input type: {type(request.inputFile)}")
@@ -148,47 +196,134 @@ async def process_audio(request: ProcessRequest):
         print(f"Start time: {time.strftime('%Y-%m-%d %H:%M:%S')}")
         
         project_id = request.projectId
-        
-        # 1. STT - Speech to Text
-        print(f"Starting STT for project {project_id}")
-        transcript_result = await perform_stt(
-            request.inputFile or request.inputUrl,
-            request.inputLanguage
-        )
-        
-        transcript = transcript_result["text"]
-        detected_language = transcript_result["language"]
-        
-        # 2. Preklad
-        print(f"Translating to {request.outputLanguage}")
-        translated_text = await translate_text(
-            transcript,
-            detected_language,
-            request.outputLanguage
-        )
-        
-        # 3. TTS - Text to Speech
-        print(f"Generating TTS")
-        output_audio_path = await perform_tts(
-            translated_text,
-            request.outputLanguage,
-            request.useVoiceClone,
-            project_id
-        )
-        
-        # 4. Ak je to video, vložiť audio späť
+        transcript = None
+        detected_language = None
+        translated_text = None
+        output_audio_path = None
         output_video_path = None
+        duration = 0
+        
+        # 1. STT - Speech to Text (s retry)
+        await update_progress(project_id, 10, "PROCESSING")
+        print(f"Starting STT for project {project_id}")
+        for attempt in range(max_retries):
+            try:
+                transcript_result = await perform_stt(
+                    request.inputFile or request.inputUrl,
+                    request.inputLanguage
+                )
+                transcript = transcript_result["text"]
+                detected_language = transcript_result["language"]
+                duration = transcript_result.get("duration", 0)
+                print(f"STT completed successfully on attempt {attempt + 1}")
+                break
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"STT attempt {attempt + 1} failed: {str(e)}, retrying in {retry_delay}s...")
+                    await asyncio.sleep(retry_delay)
+                else:
+                    print(f"STT failed after {max_retries} attempts: {str(e)}")
+                    raise
+        
+        if not transcript:
+            raise HTTPException(status_code=500, detail="Nepodarilo sa dokončiť transkripciu")
+        
+        # 2. Preklad (s retry)
+        await update_progress(project_id, 40, "PROCESSING")
+        print(f"Translating to {request.outputLanguage}")
+        for attempt in range(max_retries):
+            try:
+                translated_text = await translate_text(
+                    transcript,
+                    detected_language,
+                    request.outputLanguage
+                )
+                print(f"Translation completed successfully on attempt {attempt + 1}")
+                break
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"Translation attempt {attempt + 1} failed: {str(e)}, retrying in {retry_delay}s...")
+                    await asyncio.sleep(retry_delay)
+                else:
+                    print(f"Translation failed after {max_retries} attempts: {str(e)}")
+                    raise
+        
+        if not translated_text:
+            raise HTTPException(status_code=500, detail="Nepodarilo sa dokončiť preklad")
+        
+        # 3. TTS - Text to Speech (s retry)
+        await update_progress(project_id, 70, "PROCESSING")
+        print(f"Generating TTS")
+        for attempt in range(max_retries):
+            try:
+                output_audio_path = await perform_tts(
+                    translated_text,
+                    request.outputLanguage,
+                    request.useVoiceClone,
+                    project_id
+                )
+                print(f"TTS completed successfully on attempt {attempt + 1}")
+                break
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"TTS attempt {attempt + 1} failed: {str(e)}, retrying in {retry_delay}s...")
+                    await asyncio.sleep(retry_delay)
+                else:
+                    print(f"TTS failed after {max_retries} attempts: {str(e)}")
+                    raise
+        
+        if not output_audio_path:
+            raise HTTPException(status_code=500, detail="Nepodarilo sa vygenerovať audio")
+        
+        # 4. Ak je to video, vložiť audio späť (s retry)
         if request.inputFile and request.inputFile.endswith(('.mp4', '.mov', '.avi')):
+            await update_progress(project_id, 90, "PROCESSING")
             print("Processing video with new audio")
-            output_video_path = await replace_audio_in_video(
-                request.inputFile,
-                output_audio_path,
-                project_id
-            )
+            for attempt in range(max_retries):
+                try:
+                    output_video_path = await replace_audio_in_video(
+                        request.inputFile,
+                        output_audio_path,
+                        project_id
+                    )
+                    print(f"Video processing completed successfully on attempt {attempt + 1}")
+                    break
+                except Exception as e:
+                    if attempt < max_retries - 1:
+                        print(f"Video processing attempt {attempt + 1} failed: {str(e)}, retrying in {retry_delay}s...")
+                        await asyncio.sleep(retry_delay)
+                    else:
+                        print(f"Video processing failed after {max_retries} attempts: {str(e)}")
+                        # Video processing nie je kritické, pokračovať s audio
+        else:
+            await update_progress(project_id, 95, "PROCESSING")
         
         elapsed_time = time.time() - start_time
         print(f"Processing completed in {elapsed_time:.2f} seconds ({elapsed_time/60:.2f} minutes)")
         print(f"End time: {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        
+        # Aktualizovať progress na 100% pred vrátením výsledku
+        await update_progress(project_id, 100, "PROCESSING")
+        
+        # Uložiť výsledky do JSON súboru pre prípad, že frontend-backend komunikácia zlyhá
+        # Toto umožní polling mechanizmu načítať dáta aj keď backend neodpovedá
+        try:
+            results_file = OUTPUT_DIR / f"{project_id}_results.json"
+            results_data = {
+                "projectId": project_id,
+                "transcript": transcript,
+                "transcriptLanguage": detected_language,
+                "translatedText": translated_text,
+                "outputFile": output_audio_path,
+                "outputVideo": output_video_path,
+                "duration": duration,
+            }
+            import json
+            with open(results_file, 'w', encoding='utf-8') as f:
+                json.dump(results_data, f, ensure_ascii=False, indent=2)
+            print(f"✅ Results saved to: {results_file}")
+        except Exception as e:
+            print(f"⚠️  Failed to save results to file: {str(e)}")
         
         return {
             "projectId": project_id,
@@ -197,15 +332,28 @@ async def process_audio(request: ProcessRequest):
             "translatedText": translated_text,
             "outputFile": output_audio_path,
             "outputVideo": output_video_path,
-            "duration": transcript_result.get("duration", 0),
+            "duration": duration,
         }
-        
+    except HTTPException:
+        # Re-raise HTTP exceptions (už majú správny formát)
+        raise
     except Exception as e:
+        # Zachytiť všetky ostatné chyby a logovať ich
         elapsed_time = time.time() - start_time if 'start_time' in locals() else 0
-        print(f"Error processing after {elapsed_time:.2f} seconds: {str(e)}")
-        import traceback
-        print(f"Traceback: {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
+        error_traceback = traceback.format_exc()
+        print(f"\n{'='*60}")
+        print(f"❌ KRITICKÁ CHYBA pri spracovaní projektu {request.projectId}")
+        print(f"Čas spracovania: {elapsed_time:.2f} sekúnd")
+        print(f"Chyba: {str(e)}")
+        print(f"Traceback:")
+        print(error_traceback)
+        print(f"{'='*60}\n")
+        
+        # Vrátiť chybu bez pádu backendu
+        raise HTTPException(
+            status_code=500,
+            detail=f"Chyba pri spracovaní: {str(e)}. Skontrolujte backend logy pre viac detailov."
+        )
 
 async def download_from_url(url: str) -> str:
     """
@@ -213,6 +361,41 @@ async def download_from_url(url: str) -> str:
     """
     if not yt_dlp:
         raise HTTPException(status_code=500, detail="yt-dlp nie je nainštalovaný")
+    
+    # Opraviť nesprávne zakódovanú URL (backslashes namiesto forward slashes)
+    # Dekódovať URL a opraviť backslashes
+    import urllib.parse
+    try:
+        # Dekódovať URL ak je zakódovaná
+        decoded_url = urllib.parse.unquote(url)
+        # Opraviť backslashes na forward slashes
+        decoded_url = decoded_url.replace('\\', '/')
+        # Opraviť https:/ na https:// (ak chýba jedno lomítko)
+        decoded_url = decoded_url.replace('https:/', 'https://').replace('http:/', 'http://')
+        # Odstrániť duplicitné lomítka po https:// alebo http://
+        if decoded_url.startswith('https://'):
+            decoded_url = 'https://' + decoded_url[8:].lstrip('/')
+        elif decoded_url.startswith('http://'):
+            decoded_url = 'http://' + decoded_url[7:].lstrip('/')
+        # Normalizovať URL (odstrániť duplicitné slashes v ceste, ale zachovať prvé)
+        if decoded_url.startswith('http://') or decoded_url.startswith('https://'):
+            parts = decoded_url.split('://', 1)
+            if len(parts) == 2:
+                # Normalizovať cestu - odstrániť duplicitné slashes, ale zachovať prvé ak existuje
+                path_parts = [p for p in parts[1].split('/') if p]
+                normalized_path = '/'.join(path_parts)
+                decoded_url = f"{parts[0]}://{normalized_path}"
+        url = decoded_url
+        print(f"[download_from_url] Fixed URL: {url}")
+    except Exception as e:
+        print(f"[download_from_url] Warning: Could not decode URL: {e}, using original")
+        # Aj tak opraviť základné veci
+        url = url.replace('\\', '/').replace('https:/', 'https://').replace('http:/', 'http://')
+        # Odstrániť duplicitné lomítka
+        if url.startswith('https://'):
+            url = 'https://' + url[8:].lstrip('/')
+        elif url.startswith('http://'):
+            url = 'http://' + url[7:].lstrip('/')
     
     # Zistiť, či je to YouTube alebo Spotify
     is_youtube = "youtube.com" in url or "youtu.be" in url
@@ -254,7 +437,18 @@ async def download_from_url(url: str) -> str:
                 return str(downloaded_files[0])
             raise HTTPException(status_code=500, detail="Nepodarilo sa stiahnuť audio")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Chyba pri sťahovaní: {str(e)}")
+        error_msg = str(e)
+        # Špecifická chybová správa pre Spotify blokovanie
+        if "403" in error_msg or "URL Blocked" in error_msg or ("spotify" in url.lower() and "403" in error_msg):
+            raise HTTPException(
+                status_code=403,
+                detail="Spotify blokuje automatické sťahovanie cez yt-dlp. "
+                       "Prosím, použite alternatívu: "
+                       "1) Stiahnite podcast manuálne a nahrajte súbor, "
+                       "2) Použite RSS feed URL ak je dostupný, "
+                       "3) Alebo použite YouTube/Apple Podcasts link."
+            )
+        raise HTTPException(status_code=500, detail=f"Chyba pri sťahovaní: {error_msg}")
 
 async def perform_stt(input_path: str, language: str = "auto"):
     """
@@ -268,41 +462,59 @@ async def perform_stt(input_path: str, language: str = "auto"):
     if whisper_model is None:
         print("Loading Whisper model... (môže to trvať niekoľko minút pri prvom spustení)")
         try:
-            # Použiť menší model pre rýchlejšie načítanie
-            whisper_model = whisper.load_model("tiny")
+            # Použiť base model - lepší kompromis medzi rýchlosťou a kvalitou
+            # tiny = najrýchlejší, ale horšia kvalita
+            # base = dobrý kompromis (rýchlejší ako small, lepšia kvalita ako tiny)
+            whisper_model = whisper.load_model("base")
             print("Whisper model načítaný!")
         except Exception as e:
             print(f"Chyba pri načítaní Whisper modelu: {str(e)}")
             raise HTTPException(status_code=500, detail=f"Chyba pri načítaní Whisper modelu: {str(e)}")
     
     # Normalizovať cestu (pre Windows backslashes a forward slashes)
-    # Path() automaticky normalizuje cesty pre aktuálny OS
+    # DÔLEŽITÉ: URL NESMIE byť normalizované cez Path(), lebo to zmení forward slashes na backslashes
     original_path = input_path
-    input_path = str(Path(input_path))
+    is_url = input_path.startswith("http")
     
-    # Ak je to Windows cesta s forward slashes, skúsiť ju konvertovať
-    if os.name == 'nt' and '/' in input_path and not input_path.startswith('http'):
-        # Skúsiť ako Windows cestu
-        windows_path = input_path.replace('/', '\\')
-        if Path(windows_path).exists():
-            input_path = windows_path
-        # Alebo skúsiť normalizovať cez Path
-        try:
-            normalized = Path(input_path).resolve()
-            if normalized.exists():
-                input_path = str(normalized)
-        except:
-            pass
-    
-    print(f"[perform_stt] Original path: {original_path}")
-    print(f"[perform_stt] Normalized path: {input_path}")
-    print(f"[perform_stt] Path type: {type(input_path)}")
-    
-    # Ak je to URL, stiahnuť súbor
-    if input_path.startswith("http"):
+    if is_url:
+        # Pre URL - len opraviť backslashes na forward slashes (ak nejaké sú)
+        input_path = input_path.replace('\\', '/')
+        # Opraviť https:/ na https:// (ak chýba jedno lomítko)
+        input_path = input_path.replace('https:/', 'https://').replace('http:/', 'http://')
+        # Odstrániť duplicitné lomítka po https:// alebo http://
+        if input_path.startswith('https://'):
+            input_path = 'https://' + input_path[8:].lstrip('/')
+        elif input_path.startswith('http://'):
+            input_path = 'http://' + input_path[7:].lstrip('/')
+        print(f"[perform_stt] Original path: {original_path}")
+        print(f"[perform_stt] Normalized URL: {input_path}")
+        print(f"[perform_stt] Path type: <class 'str'> (URL)")
+        
+        # Stiahnuť súbor z URL
         print(f"Downloading from URL: {input_path}")
         input_path = await download_from_url(input_path)
         print(f"Downloaded to: {input_path}")
+    else:
+        # Pre lokálne cesty - normalizovať cez Path()
+        input_path = str(Path(input_path))
+        
+        # Ak je to Windows cesta s forward slashes, skúsiť ju konvertovať
+        if os.name == 'nt' and '/' in input_path:
+            # Skúsiť ako Windows cestu
+            windows_path = input_path.replace('/', '\\')
+            if Path(windows_path).exists():
+                input_path = windows_path
+            # Alebo skúsiť normalizovať cez Path
+            try:
+                normalized = Path(input_path).resolve()
+                if normalized.exists():
+                    input_path = str(normalized)
+            except:
+                pass
+        
+        print(f"[perform_stt] Original path: {original_path}")
+        print(f"[perform_stt] Normalized path: {input_path}")
+        print(f"[perform_stt] Path type: {type(input_path)}")
     
     # Skontrolovať, či súbor existuje (ak nie je URL)
     if not input_path.startswith("http"):
@@ -519,7 +731,7 @@ async def translate_text(text: str, source_lang: str, target_lang: str) -> str:
                         messages=[
                             {
                                 "role": "system",
-                                "content": f"Prelož nasledujúci text do slovenčiny a uprav ho tak, aby bol prirodzený a dával zmysel v slovenčine. Text je z podcastu, takže by mal byť hovorový a prirodzený. Uprav preklad tak, aby znel prirodzene v slovenčine, nie doslovne. Zachovaj význam, ale uprav formulácie tak, aby boli prirodzené v slovenčine. Vráť iba upravený a preložený text bez komentárov, bez úvodzoviek, bez vysvetlení."
+                                "content": f"Prelož nasledujúci text do jazyka '{target_lang}' a uprav ho tak, aby bol prirodzený a dával zmysel v tomto jazyku. Text je z podcastu, takže by mal byť hovorový a prirodzený. Uprav preklad tak, aby znel prirodzene v jazyku '{target_lang}', nie doslovne. Zachovaj význam, ale uprav formulácie tak, aby boli prirodzené v jazyku '{target_lang}'. Vráť iba upravený a preložený text bez komentárov, bez úvodzoviek, bez vysvetlení."
                             },
                             {
                                 "role": "user",
@@ -537,7 +749,7 @@ async def translate_text(text: str, source_lang: str, target_lang: str) -> str:
                     messages=[
                         {
                             "role": "system",
-                            "content": f"Prelož nasledujúci text do slovenčiny a uprav ho tak, aby bol prirodzený a dával zmysel v slovenčine. Text je z podcastu, takže by mal byť hovorový a prirodzený. Uprav preklad tak, aby znel prirodzene v slovenčine, nie doslovne. Zachovaj význam, ale uprav formulácie tak, aby boli prirodzené v slovenčine. Vráť iba upravený a preložený text bez komentárov, bez úvodzoviek, bez vysvetlení."
+                            "content": f"Prelož nasledujúci text do jazyka '{target_lang}' a uprav ho tak, aby bol prirodzený a dával zmysel v tomto jazyku. Text je z podcastu, takže by mal byť hovorový a prirodzený. Uprav preklad tak, aby znel prirodzene v jazyku '{target_lang}', nie doslovne. Zachovaj význam, ale uprav formulácie tak, aby boli prirodzené v jazyku '{target_lang}'. Vráť iba upravený a preložený text bez komentárov, bez úvodzoviek, bez vysvetlení."
                         },
                         {
                             "role": "user",
@@ -647,7 +859,8 @@ async def perform_tts(
                 print(f"[perform_tts] TTS file saved: {output_path}")
                 print(f"[perform_tts] File size: {output_path.stat().st_size} bytes")
                 
-                return str(output_path.resolve())
+                # Vrátiť relatívnu cestu pre databázu
+                return f"outputs/{project_id}_output.mp3"
             else:
                 # Krátky text - normálne spracovanie
                 print(f"[perform_tts] Text is short enough, generating TTS directly...")
@@ -664,7 +877,8 @@ async def perform_tts(
                 print(f"[perform_tts] File written successfully: {output_path.exists()}")
                 print(f"[perform_tts] File size: {output_path.stat().st_size} bytes")
                 
-                return str(output_path.resolve())
+                # Vrátiť relatívnu cestu pre databázu
+                return f"outputs/{project_id}_output.mp3"
             
         except Exception as e:
             print(f"OpenAI TTS failed: {e}")

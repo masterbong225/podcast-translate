@@ -15,4 +15,5 @@ aiofiles==23.2.1
 celery==5.3.4
 redis==5.0.1
 yt-dlp==2023.12.30
+psutil==5.9.6
 

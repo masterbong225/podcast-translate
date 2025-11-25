@@ -3,9 +3,11 @@
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { FileUpload } from '@/components/upload/FileUpload'
 import { Button } from '@/components/ui/button'
-import { Languages, Play, Download } from 'lucide-react'
+import { Languages, Play, Download, ArrowLeft } from 'lucide-react'
+import Link from 'next/link'
 
 const SUPPORTED_LANGUAGES = [
   { code: 'sk', name: 'Slovenčina' },
@@ -21,6 +23,7 @@ const SUPPORTED_LANGUAGES = [
 export default function DashboardPage() {
   const { data: session, status } = useSession()
   const router = useRouter()
+  const queryClient = useQueryClient()
   const [selectedFile, setSelectedFile] = useState<File | string | null>(null)
   const [fileType, setFileType] = useState<'file' | 'url' | null>(null)
   const [inputLanguage, setInputLanguage] = useState('auto')
@@ -61,7 +64,18 @@ export default function DashboardPage() {
         formData.append('file', selectedFile)
         formData.append('inputType', selectedFile.type.startsWith('audio/') ? 'AUDIO' : 'VIDEO')
       } else {
-        formData.append('url', selectedFile as string)
+        // Normalizovať URL - odstrániť nesprávne zakódované znaky
+        let cleanUrl = (selectedFile as string).trim()
+        // Opraviť backslashes na forward slashes
+        cleanUrl = cleanUrl.replace(/\\/g, '/')
+        // Dekódovať URL ak je zakódovaná
+        try {
+          cleanUrl = decodeURIComponent(cleanUrl)
+        } catch (e) {
+          // Ak dekódovanie zlyhá, použiť pôvodnú URL
+          console.warn('Could not decode URL:', e)
+        }
+        formData.append('url', cleanUrl)
         formData.append('inputType', 'PODCAST_LINK')
       }
       formData.append('inputLanguage', inputLanguage)
@@ -82,10 +96,13 @@ export default function DashboardPage() {
       setProjectId(data.projectId)
       setSuccess('Projekt bol úspešne vytvorený! Spracovanie prebieha...')
       
-      // Presmerovať na stránku projektov po 2 sekundách
+      // Invalidovať cache projektov, aby sa zobrazil nový projekt
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      
+      // Presmerovať na stránku projektov po 1 sekunde
       setTimeout(() => {
         router.push('/projects')
-      }, 2000)
+      }, 1000)
     } catch (error) {
       console.error('Error:', error)
       setError(error instanceof Error ? error.message : 'Chyba pri spracovaní. Skúste to znova.')
@@ -98,7 +115,15 @@ export default function DashboardPage() {
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white border-b">
         <div className="container mx-auto px-4 py-4 flex justify-between items-center">
-          <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
+          <div className="flex items-center gap-4">
+            <Link href="/projects">
+              <Button variant="outline" size="sm">
+                <ArrowLeft className="w-4 h-4 mr-2" />
+                Moje projekty
+              </Button>
+            </Link>
+            <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
+          </div>
           <div className="flex gap-4 items-center">
             <span className="text-sm text-gray-600">{session?.user?.email}</span>
             <Button variant="outline" size="sm">Nastavenia</Button>

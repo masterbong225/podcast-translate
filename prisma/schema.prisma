@@ -57,6 +57,8 @@ model User {
   projects      Project[]
   payments      Payment[]
   apiKeys       ApiKey[]
+  notifications Notification[]
+  playlists     Playlist[]
 }
 
 model Account {
@@ -115,6 +117,9 @@ model Project {
   transcript  String?
   transcriptLanguage String?
   
+  // Preklad výsledky
+  translatedText String?  // Preložený text
+  
   // TTS nastavenia
   useVoiceClone Boolean @default(false)
   voiceId      String?
@@ -130,6 +135,7 @@ model Project {
   completedAt DateTime?
   
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  playlistItems PlaylistItem[]
   
   @@index([userId])
   @@index([status])
@@ -165,5 +171,55 @@ model ApiKey {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   
   @@index([userId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // PROJECT_COMPLETED, PROJECT_FAILED, SYSTEM
+  title     String
+  message   String
+  read      Boolean  @default(false)
+  projectId String?  // ID projektu, ak sa týka projektu
+  createdAt DateTime @default(now())
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@index([read])
+  @@index([createdAt])
+}
+
+model Playlist {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  category    String?  // Kategória playlistu (napr. "Skydive Radio", "Podcasty", atď.)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       PlaylistItem[]
+  
+  @@index([userId])
+  @@index([category])
+}
+
+model PlaylistItem {
+  id          String   @id @default(cuid())
+  playlistId  String
+  projectId   String
+  order       Int      @default(0) // Poradie v playliste
+  
+  createdAt   DateTime @default(now())
+  
+  playlist    Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  
+  @@unique([playlistId, projectId]) // Jeden projekt môže byť v playliste len raz
+  @@index([playlistId])
+  @@index([projectId])
 }
 
